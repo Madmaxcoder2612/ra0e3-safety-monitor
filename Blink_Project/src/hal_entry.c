@@ -4,16 +4,71 @@
 * SPDX-License-Identifier: BSD-3-Clause
 */
 
+/* Demo application: the actuator LED (LED1) blinks while a protected counter
+ * stays consistent. If the counter is found corrupt, the safety core switches
+ * the actuator off and the fault code is blinked on LED2.
+ *
+ * Limits:
+ *  - There is no watchdog yet, so a hang or a stuck loop is NOT covered.
+ *  - Timing is approximate (software delay), not a measured period.
+ *  - LED polarity and button level are unconfirmed, see hal/hal_board.h. */
+
 #include "hal_data.h"
+#include "hal/hal_board.h"
+#include "sm_core.h"
+#include "sm_protected.h"
 
-extern bsp_leds_t g_bsp_leds;
+/* TEST ONLY: lets the button flip one bit of the counter to show the fault
+ * path. Remove this line for any real use. */
+#define SM_FAULT_INJECTION_DEMO
 
-/*******************************************************************************************************************//**
- * @brief  Blinky example application
- *
- * Blinks all leds at a rate of 1 second using the software delay function provided by the BSP.
- *
- **********************************************************************************************************************/
+#define WAIT_SLICE_MS   10U
+#define ACTUATOR_MS     500U
+#define BLINK_ON_MS     150U
+#define BLINK_OFF_MS    150U
+#define BLINK_PAUSE_MS  1000U
+
+static sm_protected_u32 s_counter;
+
+static void delay_ms(uint32_t ms)
+{
+    R_BSP_SoftwareDelay(ms, BSP_DELAY_UNITS_MILLISECONDS);
+}
+
+/* Wait in 10 ms slices and watch the button. Returns 1 if it was pressed. */
+static int wait_ms_polling(uint32_t ms)
+{
+    int pressed = 0;
+
+    for (uint32_t t = 0U; t < ms; t += WAIT_SLICE_MS)
+    {
+        delay_ms(WAIT_SLICE_MS);
+        if (0 != hal_button_pressed())
+        {
+            pressed = 1;
+        }
+    }
+    return pressed;
+}
+
+/* Show the fault code as that many short blinks on LED2, then a pause,
+ * forever. The actuator is already off through the core. */
+static void fault_blink_forever(sm_fault code)
+{
+    hal_actuator_set(0);
+    while (1)
+    {
+        for (uint32_t i = 0U; i < (uint32_t) code; i++)
+        {
+            hal_fault_led_set(1);
+            delay_ms(BLINK_ON_MS);
+            hal_fault_led_set(0);
+            delay_ms(BLINK_OFF_MS);
+        }
+        delay_ms(BLINK_PAUSE_MS);
+    }
+}
+
 void hal_entry (void)
 {
 #if BSP_TZ_SECURE_BUILD
@@ -22,73 +77,40 @@ void hal_entry (void)
     R_BSP_NonSecureEnter();
 #endif
 
-    /* Define the units to be used with the software delay function */
-    const bsp_delay_units_t bsp_delay_units = BSP_DELAY_UNITS_MILLISECONDS;
+    int actuator_on = 0;
 
-    /* Set the blink frequency (must be <= bsp_delay_units / 2) */
-    const uint32_t freq_in_hz = 1;
-
-    /* Calculate the delay in terms of bsp_delay_units */
-    const uint32_t delay = bsp_delay_units / (freq_in_hz * 2);
-
-    /* LED type structure */
-    bsp_leds_t leds = g_bsp_leds;
-
-    /* Wake up 2nd core if this is first core and we are inside a multicore project. */
-#if (0 == _RA_CORE) && (1 == BSP_MULTICORE_PROJECT) && !BSP_TZ_NONSECURE_BUILD
-    R_BSP_SecondaryCoreStart();
-#endif
-
-    /* If this board has no LEDs then trap here */
-    if (0 == leds.led_count)
-    {
-        while (1)
-        {
-            ;                          // There are no LEDs on this board
-        }
-    }
-
-    /* Holds level to set for pins */
-    bsp_io_level_t pin_level = BSP_IO_LEVEL_LOW;
+    hal_init();
+    sm_init();
+    sm_protected_write(&s_counter, 0U);
+    (void) sm_request_run();
 
     while (1)
     {
-        /* Enable access to the PFS registers. If using r_ioport module then register protection is automatically
-         * handled. This code uses BSP IO functions to show how it is used.
-         */
-        R_BSP_PinAccessEnable();
+        uint32_t count = 0U;
 
-#if BSP_NUMBER_OF_CORES == 1
-
-        /* Update all board LEDs */
-        for (uint32_t i = 0; i < leds.led_count; i++)
+        if (SM_PROTECTED_CORRUPT == sm_protected_read(&s_counter, &count))
         {
-            /* Get pin to toggle */
-            uint32_t pin = leds.p_leds[i];
-
-            /* Write to this pin */
-            R_BSP_PinWrite((bsp_io_port_pin_t) pin, pin_level);
+            sm_report_fault(SM_FAULT_DATA_CORRUPT);
+            fault_blink_forever(sm_get_fault());
         }
-#else
 
-        /* Update LED that is at the index of this core. */
-        R_BSP_PinWrite((bsp_io_port_pin_t) leds.p_leds[_RA_CORE], pin_level);
-#endif
-
-        /* Protect PFS registers */
-        R_BSP_PinAccessDisable();
-
-        /* Toggle level for next write */
-        if (BSP_IO_LEVEL_LOW == pin_level)
+        if (SM_STATE_RUN == sm_get_state())
         {
-            pin_level = BSP_IO_LEVEL_HIGH;
+            actuator_on = (0 == actuator_on) ? 1 : 0;
+            sm_port_actuator_set(actuator_on);
+            sm_protected_write(&s_counter, count + 1U);
+
+            if (0 != wait_ms_polling(ACTUATOR_MS))
+            {
+#ifdef SM_FAULT_INJECTION_DEMO
+                /* Flip one bit in one copy through a volatile pointer. */
+                ((volatile sm_protected_u32 *) &s_counter)->value ^= 1U;
+#endif
+            }
         }
         else
         {
-            pin_level = BSP_IO_LEVEL_LOW;
+            fault_blink_forever(sm_get_fault());
         }
-
-        /* Delay */
-        R_BSP_SoftwareDelay(delay, bsp_delay_units);
     }
 }
