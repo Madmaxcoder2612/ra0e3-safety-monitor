@@ -20,9 +20,17 @@ Stock FSP "Blinky" project for the FPB-RA0E3.
 
 The stock example blinks every entry of `g_bsp_leds`, and this board defines two, which matches what I see.
 
+## Added 2026-12-14: button, toolchain, baseline
+
+- S1 is the button labelled SW. It is pin **P200** (`BSP_IO_PORT_02_PIN_00`), symbolic name `SW`, see `ra_cfg/fsp_cfg/bsp/bsp_pin_cfg.h` line 19 and `configuration.xml`.
+- The configured pin table in `ra_gen/pin_data.c` has **no internal pull-up** on P200. The idle level depends on the board, so it is not assumed.
+- The project builds with the Arm Toolchain for Embedded (ATfE) **clang 22.1.0**, not GCC as the original brief said.
+- Size baseline of the stock Blink build (`llvm-size` on `Debug/Blink_Project.elf`): text 1534, data 0, bss 1096.
+
 ## Open, to confirm in the hardware manual
 
-- Which pin S1 uses (P012 or P013 are configured as inputs).
+- LED polarity (which level switches an LED on). The HAL assumes high and says so in `hal/hal_board.h`. Unconfirmed.
+- Button S1 idle level. The HAL samples it once at boot and treats a change as pressed. Unconfirmed.
 - IWDT: FSP marks it available (own 16.384 kHz clock). Confirm in the manual.
 - CRC calculator: FSP marks it available. Confirm in the manual.
 - Clock frequency monitor (CAC): not found by me in the manual or FSP feature file. Treat as missing until a search of the manual for "CAC", "Clock Frequency Accuracy" and "oscillation stop" is done.

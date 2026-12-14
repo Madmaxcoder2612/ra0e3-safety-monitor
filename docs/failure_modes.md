@@ -37,9 +37,24 @@ Idea: one place decides if the actuator may run. A fault switches the actuator o
 | `sm_report_fault` is never called because the software hung | The actuator keeps running | Not covered by this module | This is the case for the independent watchdog, which is still to be confirmed and built |
 | The port function that drives the pin fails, or the pin is stuck | The actuator stays on | Not covered | Needs read-back of the output or an external cutoff, see "Independent cutoff" in the hazard analysis |
 | A second fault arrives after the first | The second code is lost | The first code is kept on purpose (test) | A fault history is not kept |
+| Only the state word is corrupted: it reads as SAFE while the fault code is NONE | The actuator is off, but no fault code is shown (blinks 0 times) | Not covered | Show a generic code when state is SAFE with no fault; later |
+
+## M-04: Board layer and demo (`Blink_Project/src/hal`, `hal_entry.c`)
+
+Idea: LED1 is the actuator, LED2 shows the fault code, button S1 starts the test-only fault injection. GPIO only. Compiles for the Cortex-M23, not run on the board.
+
+| How it can fail | Effect | Covered by | Left open |
+|---|---|---|---|
+| An output pin is stuck | The actuator stays on or off whatever the core says | Not covered | Needs read-back of the output or an external cutoff |
+| Wrong LED polarity (`HAL_LED_ON_LEVEL` is a guess) | "On" and "off" are swapped, the actuator would look on in the safe state | Not covered | Check on the board, then flip the constant. Before `hal_init` runs, the generated pin table already drives both LED pins low, so with active-low LEDs they would be on briefly at power-on |
+| The baseline is taken while the button is pressed | The button logic is inverted, a released button reads as pressed | Not covered, noted in the code | Do not hold S1 at reset. A plausibility check is future work |
+| The button input floats (no pull-up on P200 in `ra_gen/pin_data.c`) | Random presses, the injection fires by itself | The two-read debounce reduces short noise only | Check the real idle level on the board |
+| The injection hook is left in a real build | A button press corrupts the counter and trips the fault path | The hook is behind `SM_FAULT_INJECTION_DEMO` with a comment | Must be removed for any real use |
+| The program hangs or the loop gets stuck | The actuator keeps its last state, no fault is shown | Not covered | No watchdog yet, this is the case for the IWDT |
+| Software delay timing | Blink and wait times are approximate | Not covered | Accepted for the demo |
 
 ## What this does not show
 
 - No statement about detection time, diagnostic coverage or PFH. No numbers have been measured or derived.
 - The tests run on a PC compiler, so they say nothing about timing, memory use or behaviour on the board.
-- The code is not yet part of the firmware. `Blink_Project/` is still the stock example.
+- The HAL and demo compile for the Cortex-M23 but have not been run on the board. The flash CRC check (`sm_check_image`) is not wired in.
